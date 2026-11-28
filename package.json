@@ -1,6 +1,6 @@
 {
   "name": "paseo-plugin-auto-compact",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -32,6 +32,6 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Quuantum-Studios/paseo-plugin-auto-compact.git"
+    "url": "git+https://github.com/OWNER/paseo-plugin-auto-compact.git"
   }
 }

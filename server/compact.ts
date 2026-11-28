@@ -2,7 +2,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { COMPACT_ROW_KIND } from "../shared/row";
 import { ASK_DEFAULT, FORMAT, SAVE_DEFAULT, levelFor, limitsFor, readConfig } from "./config";
 import { loadStates, saveStates, type AgentState } from "./state";
-import { capturePreflow, compactOutcome, hasReadyToCompact, latestOutputText, parseCheck, userMessageAfterCompaction } from "./text";
+import { capturePreflow, compactOutcome, hasReadyToCompact, isFinished, latestOutputText, parseCheck, userMessageAfterCompaction } from "./text";
 
 const WATCH_MS = 5_000; // poll cadence while a compaction is in flight
 const GIVE_UP_MS = 15 * 60_000; // stop waiting for a compaction that never lands
@@ -27,6 +27,7 @@ interface Snap {
   archivedAt?: string | null;
   status?: string | null;
   activeTurn?: unknown;
+  model?: string | null;
   lastUsage?: { contextWindowUsedTokens?: number } | null;
 }
 
@@ -149,7 +150,7 @@ export function registerCompactAssist(server: PluginServerContext) {
     }
 
     const tokens = snap.lastUsage?.contextWindowUsedTokens ?? 0;
-    const lim = limitsFor(cfg, event.agent.provider, snap.labels);
+    const lim = limitsFor(cfg, event.agent.provider, snap.labels, snap.model);
     const level = levelFor(tokens, lim, cfg.forceAboveMax);
     const st = states.get(id) ?? { askPending: false, askedAt: 0, compactedAt: 0, nextAskAt: lim.normal };
     states.set(id, st);
@@ -172,6 +173,10 @@ export function registerCompactAssist(server: PluginServerContext) {
     const items = page.entries.map(({ item }: { item: unknown }) => item);
     const text = latestOutputText(items);
     if (cfg.logLevel === "debug") log("full-check", { ms: Math.round(performance.now() - t0) });
+
+    // A finished agent (last status line done/failed/resolved) is left alone, forced or not: waking it only rebuilds the cache.
+    // Nothing is stored: when it gets another prompt and its next turn ends unfinished, this same check passes and the normal flow runs.
+    if (!st.phase && !st.askPending && isFinished(text)) { if (cfg.logLevel === "debug") log("skip-finished", { level }); return; }
 
     // Phase: compaction in flight. The watcher also polls, so this is only a faster path.
     if (st.phase === "compacting") { await tryResume(id); return; }

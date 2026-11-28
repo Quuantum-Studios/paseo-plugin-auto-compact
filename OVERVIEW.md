@@ -6,4 +6,6 @@ The plugin reads each agent's context size and last reply and sends prompts to t
 
 The plugin also keeps its `pre-compact-save` skill installed in `~/.claude/skills` (setting **Install pre-compact-save skill**, on by default). Switching it off removes the skill, and a copy you edited is backed up first.
 
+Limits can also be set per provider or per model (substring of the model id, e.g. sonnet). Agents whose last status line is done, failed or resolved are left alone until their next turn.
+
 Defaults: compaction is advised at 150k tokens and a save turn is forced at 250k. To resume an agent after compaction, the plugin keeps a short excerpt of its current task (500 characters) and last output (600 characters), pattern-redacted for secrets, in its plugin data folder on this machine; nothing leaves it.

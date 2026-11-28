@@ -40,3 +40,21 @@ test("limits: provider override, then label override, max never below normal", (
   assert.deepEqual(limitsFor(cfg, "claude", { "autocompact.threshold": "400k" }), { normal: 400_000, max: 400_000 });
   assert.deepEqual(limitsFor(base, "claude", { "autocompact.max": "300k" }), { normal: 150_000, max: 300_000 });
 });
+test("modelLimits: case-insensitive substring; label > model > provider > global", () => {
+  const cfg = normalizeConfig({
+    providerLimits: { claude: { normal: "180k", max: "240k" } },
+    modelLimits: { sonnet: { normal: "220k", max: "280k" }, "sonnet-5": { normal: "230k" } },
+  }).cfg;
+  assert.deepEqual(limitsFor(cfg, "claude", undefined, "claude-opus-5-5"), { normal: 180_000, max: 240_000 }); // no match: provider
+  assert.deepEqual(limitsFor(cfg, "claude", undefined, "claude-SONNET-4"), { normal: 220_000, max: 280_000 });
+  assert.deepEqual(limitsFor(cfg, "claude", undefined, "claude-sonnet-5-5"), { normal: 230_000, max: 240_000 }); // longest key wins; its missing max falls to provider
+  assert.deepEqual(limitsFor(cfg, "claude", { "autocompact.threshold": "250k" }, "claude-sonnet-4"), { normal: 250_000, max: 280_000 });
+  assert.deepEqual(limitsFor(base, "claude", undefined, "claude-sonnet-4"), lim); // none configured: global
+  assert.deepEqual(limitsFor(base, "claude", undefined, null), lim);
+});
+test("modelLimits: bad entries warn and are ignored", () => {
+  const { cfg, warnings } = normalizeConfig({ modelLimits: { sonnet: { normal: "x" } } });
+  assert.deepEqual(cfg.modelLimits, {});
+  assert.equal(warnings.length, 1);
+  assert.equal(normalizeConfig({ modelLimits: [] }).warnings.length, 1);
+});

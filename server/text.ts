@@ -130,3 +130,10 @@ export function userMessageAfterCompaction(items: readonly unknown[], prefix: st
   }
   return false;
 }
+
+// True when the agent's last reply ends with a terminal status line (done/failed/resolved) or a bare "idle":
+// its work is over, so waking it for an ask or save turn only rebuilds the prompt cache.
+export function isFinished(text: string): boolean {
+  const last = lines(text).pop() ?? "";
+  return /^(done|failed|resolved)\b/i.test(last) || /^idle\.?$/i.test(last);
+}
