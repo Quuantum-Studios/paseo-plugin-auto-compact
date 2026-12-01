@@ -39,7 +39,7 @@ function toDraft(v: Values): Record<string, string> {
     maxRisk: String(v.maxRisk), minConfidence: String(v.minConfidence),
     askCooldownMinutes: String(v.askCooldownMinutes), compactCooldownMinutes: String(v.compactCooldownMinutes),
     providers: v.providers.join(", "), optOutLabel: v.optOutLabel, onlyLabel: v.onlyLabel ?? "",
-    providerLimits: JSON.stringify(v.providerLimits), askPrompt: v.askPrompt ?? ASK_DEFAULT, savePrompt: v.savePrompt ?? SAVE_DEFAULT, resumePrompt: v.resumePrompt ?? RESUME_DEFAULT,
+    providerLimits: JSON.stringify(v.providerLimits), modelLimits: JSON.stringify(v.modelLimits ?? {}), askPrompt: v.askPrompt ?? ASK_DEFAULT, savePrompt: v.savePrompt ?? SAVE_DEFAULT, resumePrompt: v.resumePrompt ?? RESUME_DEFAULT,
   };
 }
 
@@ -47,6 +47,8 @@ function toDraft(v: Values): Record<string, string> {
 function fromDraft(base: Values, d: Record<string, string>): { values: Values } | { error: string } {
   let providerLimits: unknown;
   try { providerLimits = JSON.parse(d.providerLimits || "{}"); } catch { return { error: 'Provider limits: not valid JSON, e.g. {"codex":{"normal":"100k"}}' }; }
+  let modelLimits: unknown;
+  try { modelLimits = JSON.parse(d.modelLimits || "{}"); } catch { return { error: 'Model limits: not valid JSON, e.g. {"sonnet":{"normal":"220k","max":"280k"}}' }; }
   const values: Record<string, unknown> = { ...base };
   for (const f of TOKEN_FIELDS) {
     const n = parseTokens(d[f.key]);
@@ -58,13 +60,14 @@ function fromDraft(base: Values, d: Record<string, string>): { values: Values } 
   values.optOutLabel = d.optOutLabel.trim();
   values.onlyLabel = d.onlyLabel.trim() || null;
   values.providerLimits = providerLimits;
+  values.modelLimits = modelLimits;
   const prompt = (text: string, builtIn: string) => (text.trim() === builtIn.trim() ? null : text.trim() || null);
   values.askPrompt = prompt(d.askPrompt, ASK_DEFAULT);
   values.savePrompt = prompt(d.savePrompt, SAVE_DEFAULT);
   values.resumePrompt = prompt(d.resumePrompt, RESUME_DEFAULT);
   const { cfg, warnings } = normalizeConfig(values);
   if (warnings.length) return { error: warnings[0] };
-  return { values: { ...base, ...cfg, providerLimits: cfg.providerLimits } as Values };
+  return { values: { ...base, ...cfg, providerLimits: cfg.providerLimits, modelLimits: cfg.modelLimits } as Values };
 }
 
 const DEBOUNCE_MS = 500;
@@ -167,6 +170,7 @@ function Form({ settings, theme }: { settings: Ready; theme: PluginSurfaceProps[
           <SettingsInput label="Providers" hint="Comma separated, e.g. claude, codex." initialValue={draft.providers} onChangeText={(t) => setField("providers", t)} />
           <SettingsInput label="Opt-out label" hint="Agents labelled <label>=off are skipped; <label>.threshold and <label>.max override the limits." initialValue={draft.optOutLabel} onChangeText={(t) => setField("optOutLabel", t)} />
           <SettingsInput label="Only agents with label" hint="key=value, empty = all agents. For testing." placeholder="none (all agents)" initialValue={draft.onlyLabel} onChangeText={(t) => setField("onlyLabel", t)} />
+          <TextArea label="Model limits (JSON)" hint='Per-model limits; the key is part of the model id, e.g. {"sonnet":{"normal":"220k","max":"280k"}}. Beats provider limits.' value={draft.modelLimits} onChangeText={(t) => setField("modelLimits", t)} theme={theme} minLines={2} />
           <TextArea label="Provider limits (JSON)" hint='Per-provider limits, e.g. {"codex":{"normal":"100k","max":"200k"}}.' value={draft.providerLimits} onChangeText={(t) => setField("providerLimits", t)} theme={theme} minLines={2} />
         </SettingsCard>
       </SettingsSection>

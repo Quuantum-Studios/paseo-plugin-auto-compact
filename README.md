@@ -1,7 +1,5 @@
 # Auto-compact assist
 
-![Auto-compact settings screen](docs/settings.png)
-
 A Paseo plugin that keeps long-running Claude agents lean without hurting their work. When an agent's context grows past a threshold, the plugin asks the agent whether now is a good point to compact. If the agent agrees, it first saves its working state, durable learnings and skill updates to files, then the plugin sends `/compact` and, afterwards, one prompt telling the agent to resume from its notes.
 
 Plugins are trusted code: this one sends prompts to your agents and can (opt-in) edit your Claude settings.
@@ -46,6 +44,7 @@ Settings use Paseo's native plugin settings, stored per host in `~/.paseo/plugin
 | `maxThreshold` | `250000` | From here on the compaction is forced (never below `normalThreshold`) |
 | `forceAboveMax` | `true` | `false`: `maxThreshold` is not enforced |
 | `providerLimits` | `{}` | Per provider override, e.g. `{"codex": {"normal": "100k", "max": "200k"}}` |
+| `modelLimits` | `{}` | Per model override. The key is matched as a case-insensitive substring of the agent's model id (longest key wins), e.g. `{"sonnet": {"normal": "220k", "max": "280k"}}` |
 | `agentInitiatedMinTokens` | `75000` | An agent's own `[compact-check]` is honoured from here |
 | `maxRisk` / `minConfidence` | `30` / `70` | Decision rule between the two limits |
 | `askCooldownMinutes` | `30` | Min gap between plugin asks per agent |
@@ -60,7 +59,7 @@ Settings use Paseo's native plugin settings, stored per host in `~/.paseo/plugin
 | `onlyLabel` | `null` | `"key=value"`: act only on agents with that label (testing) |
 | `logLevel` | `info` | `debug` adds per-turn timing and skip reasons |
 
-Per-agent overrides by label (set when creating or updating the agent): `autocompact=off` never touches the agent; `autocompact.threshold=200k` and `autocompact.max=300k` replace the limits for that agent (label key prefix follows `optOutLabel`). Precedence: label, then `providerLimits`, then global.
+Per-agent overrides by label (set when creating or updating the agent): `autocompact=off` never touches the agent; `autocompact.threshold=200k` and `autocompact.max=300k` replace the limits for that agent (label key prefix follows `optOutLabel`). Precedence: label, then `modelLimits`, then `providerLimits`, then global.
 
 ## Opt-in helpers (Command Center)
 
@@ -72,6 +71,7 @@ The hook is optional and off by default. The default trigger is the plugin's own
 ## Safety rails
 
 - Never acts on an agent with a running turn; only after completed turns.
+- Never asks, saves or compacts a finished agent: one whose last reply ends with a `done:`, `failed:` or `resolved:` status line, or a bare `idle`. This applies above `maxThreshold` too (forcing is for agents still working). Nothing is stored: when the agent gets another prompt and its next turn ends unfinished, the normal ask/compact flow runs if it is still over the limit. A flow already under way (asked, saving, compacting) is finished regardless.
 - At most one compaction per agent per `compactCooldownMinutes`.
 - Above `maxThreshold` the plugin still waits for the current turn to end, and gives one save turn before compacting.
 - Per-agent opt-out label; global `enabled: false`; `paseo plugin disable`.
@@ -88,6 +88,10 @@ Settings save automatically: switches at once, text fields 500 ms after the last
 Every field is pre-filled with its current value; the three prompt fields show the built-in text until you change it (saving text equal to the built-in keeps it unset, so future built-in updates still apply).
 
 ## Changelog
+
+### 1.7.0
+- New: finished agents (last status line done/failed/resolved, or `idle`) are no longer asked, saved or compacted; the flow runs after their next unfinished turn. Waking them only rebuilt the prompt cache (about 130k weighted tokens each).
+- New: `modelLimits` setting (and a "Model limits (JSON)" field in the settings screen): per-model limits matched by substring of the model id. Precedence: label, model, provider, global.
 
 ### 1.6.1
 - Fix: the plugin no longer says "Compaction done" after a `/compact` that was cancelled. It used to accept any compaction after any earlier `/compact` in the recent timeline; it now requires a completed compaction after the latest `/compact`, or the context dropping below half of its size when `/compact` was sent.

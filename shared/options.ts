@@ -12,6 +12,7 @@ export interface Config {
   maxThreshold: number; // tokens. Above it: forced save, then compact
   forceAboveMax: boolean; // false = max is only logged, agents may always decline
   providerLimits: Record<string, Partial<Limits>>; // per provider overrides, e.g. { "codex": { "normal": 100000 } }
+  modelLimits: Record<string, Partial<Limits>>; // per model overrides, key = case-insensitive substring of the model id, e.g. { "sonnet": { "normal": 220000, "max": 280000 } }
   agentInitiatedMinTokens: number; // an agent's own [compact-check] is honoured at or above this
   maxRisk: number; // between normal and max: compact only if quality_risk <= this
   minConfidence: number; // ... and confidence >= this
@@ -37,6 +38,7 @@ export const DEFAULTS: Config = {
   maxThreshold: 250_000,
   forceAboveMax: true,
   providerLimits: {},
+  modelLimits: {},
   agentInitiatedMinTokens: 75_000,
   maxRisk: 30,
   minConfidence: 70,
@@ -69,7 +71,7 @@ export function parseTokens(v: unknown): number | null {
 // Merge a raw config object over the defaults. Bad values fall back to the default and are reported; nothing throws.
 export function normalizeConfig(raw: unknown): { cfg: Config; warnings: string[] } {
   const warnings: string[] = [];
-  const cfg: Config = { ...DEFAULTS, providers: [...DEFAULTS.providers], providerLimits: {} };
+  const cfg: Config = { ...DEFAULTS, providers: [...DEFAULTS.providers], providerLimits: {}, modelLimits: {} };
   const src = (raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {}) as Record<string, unknown>;
   if ("thresholdTokens" in src) {
     if (!("normalThreshold" in src)) src.normalThreshold = src.thresholdTokens; // back-compat
@@ -116,15 +118,16 @@ export function normalizeConfig(raw: unknown): { cfg: Config; warnings: string[]
     else warnings.push('logLevel: must be "info" or "debug"');
   }
   if ("debugTiming" in src && src.debugTiming === true) cfg.logLevel = "debug"; // legacy
-  if ("providerLimits" in src) {
-    const pl = src.providerLimits;
+  for (const field of ["providerLimits", "modelLimits"] as const) {
+    if (!(field in src)) continue;
+    const pl = src[field];
     if (pl && typeof pl === "object" && !Array.isArray(pl)) {
-      for (const [prov, lim] of Object.entries(pl as Record<string, Record<string, unknown>>)) {
+      for (const [key, lim] of Object.entries(pl as Record<string, Record<string, unknown>>)) {
         const normal = parseTokens(lim?.normal), max = parseTokens(lim?.max);
-        if (normal || max) cfg.providerLimits[prov] = { ...(normal ? { normal } : {}), ...(max ? { max } : {}) };
-        else warnings.push(`providerLimits.${prov}: needs normal and/or max tokens`);
+        if (normal || max) cfg[field][key] = { ...(normal ? { normal } : {}), ...(max ? { max } : {}) };
+        else warnings.push(`${field}.${key}: needs normal and/or max tokens`);
       }
-    } else warnings.push("providerLimits: must be an object");
+    } else warnings.push(`${field}: must be an object`);
   }
   const known = new Set(Object.keys(DEFAULTS).concat(["debugTiming"]));
   for (const k of Object.keys(src)) if (!known.has(k)) warnings.push(`${k}: unknown option, ignored`);
@@ -136,11 +139,15 @@ export function normalizeConfig(raw: unknown): { cfg: Config; warnings: string[]
 }
 
 
-// Effective limits for one agent: global -> provider override -> per-agent labels (<optOutLabel>.threshold, <optOutLabel>.max).
-export function limitsFor(cfg: Config, provider: string, labels?: Record<string, string>): Limits {
+// Effective limits for one agent: global -> provider override -> model override -> per-agent labels (<optOutLabel>.threshold, <optOutLabel>.max).
+// A model override matches when its key is a case-insensitive substring of the model id; the longest matching key wins.
+export function limitsFor(cfg: Config, provider: string, labels?: Record<string, string>, model?: string | null): Limits {
   const p = cfg.providerLimits[provider] ?? {};
-  let normal = p.normal ?? cfg.normalThreshold;
-  let max = p.max ?? cfg.maxThreshold;
+  const id = (model ?? "").toLowerCase();
+  const key = Object.keys(cfg.modelLimits).filter((k) => id.includes(k.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+  const m = key ? cfg.modelLimits[key] : {};
+  let normal = m.normal ?? p.normal ?? cfg.normalThreshold;
+  let max = m.max ?? p.max ?? cfg.maxThreshold;
   const ln = parseTokens(labels?.[`${cfg.optOutLabel}.threshold`]);
   const lm = parseTokens(labels?.[`${cfg.optOutLabel}.max`]);
   if (ln) normal = ln;
@@ -169,6 +176,7 @@ export const autoCompactSettings = defineSettings({
     maxThreshold: tokens(D.maxThreshold),
     forceAboveMax: z.boolean().default(D.forceAboveMax),
     providerLimits: z.record(z.string(), z.object({ normal: z.number().optional(), max: z.number().optional() })).default({}),
+    modelLimits: z.record(z.string(), z.object({ normal: z.number().optional(), max: z.number().optional() })).default({}),
     agentInitiatedMinTokens: tokens(D.agentInitiatedMinTokens),
     maxRisk: z.number().min(0).max(100).default(D.maxRisk),
     minConfidence: z.number().min(0).max(100).default(D.minConfidence),
