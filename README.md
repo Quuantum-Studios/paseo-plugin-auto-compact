@@ -1,5 +1,7 @@
 # Auto-compact assist
 
+![Auto-compact settings screen](docs/settings.png)
+
 A Paseo plugin that keeps long-running Claude agents lean without hurting their work. When an agent's context grows past a threshold, the plugin asks the agent whether now is a good point to compact. If the agent agrees, it first saves its working state, durable learnings and skill updates to files, then the plugin sends `/compact` and, afterwards, one prompt telling the agent to resume from its notes.
 
 Plugins are trusted code: this one sends prompts to your agents and can (opt-in) edit your Claude settings.
