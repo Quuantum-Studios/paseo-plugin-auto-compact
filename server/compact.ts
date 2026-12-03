@@ -1,8 +1,10 @@
-import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { defineAgentTool, type PluginHandlerContext, type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { agentFloor, outOfScope, requestBlocker } from "../shared/options";
 import { COMPACT_ROW_KIND } from "../shared/row";
 import { ASK_DEFAULT, FORMAT, SAVE_DEFAULT, levelFor, limitsFor, readConfig } from "./config";
 import { loadStates, saveStates, type AgentState } from "./state";
-import { capturePreflow, compactOutcome, hasReadyToCompact, isFinished, latestOutputText, parseCheck, userMessageAfterCompaction } from "./text";
+import { capturePreflow, compactOutcome, hasReadyToCompact, isFinished, latestOutputText, parseCheck, scrub, userMessageAfterCompaction } from "./text";
 
 const WATCH_MS = 5_000; // poll cadence while a compaction is in flight
 const GIVE_UP_MS = 15 * 60_000; // stop waiting for a compaction that never lands
@@ -37,6 +39,7 @@ export function registerCompactAssist(server: PluginServerContext) {
   const busy = new Set<string>(); // agents with a resume attempt in flight
   let paseo: PluginHandlerContext["paseo"] | null = null; // captured from the latest event; used by the watcher
   let timer: ReturnType<typeof setInterval> | null = null;
+  const fresh = (normal: number): AgentState => ({ askPending: false, askedAt: 0, compactedAt: 0, nextAskAt: normal });
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const compacting = () => [...states].filter(([, st]) => st.phase === "compacting");
@@ -128,13 +131,51 @@ export function registerCompactAssist(server: PluginServerContext) {
     }
   }
 
+  // Any agent can start the flow itself at a moment it judges suitable. The tool only queues the request;
+  // the turn-end handler runs it through the same save -> /compact -> resume flow and safety checks.
+  const requestTool = defineAgentTool({
+    name: "request_compaction",
+    title: "Request context compaction",
+    description:
+      "Ask Paseo's auto-compact plugin to compact your context when this turn ends. Use it at a natural stopping point " +
+      "(a sub-task finished, nothing half-edited) when your context is large and the details so far are no longer needed. " +
+      "After your turn ends the plugin asks you to save your working state to files and reply 'ready to compact', then compacts " +
+      "and sends a prompt to resume. Below a minimum context size, during a cooldown, or while a compaction is already under way " +
+      "the request is refused and the reply says why. After calling it, finish the current step and end your turn.",
+    input: z.object({ reason: z.string().max(200).describe("Why now is a good point, e.g. 'sub-task done, notes saved'") }),
+    execute: async ({ reason }, { agent, paseo: api }) => {
+      const cfg = await readConfig();
+      const ref = api.agents.ref(agent.id);
+      await ref.refresh();
+      const snap = ref.current() as Snap | null;
+      const tokens = snap?.lastUsage?.contextWindowUsedTokens ?? 0;
+      const lim = limitsFor(cfg, agent.provider, snap?.labels, snap?.model);
+      const st = states.get(agent.id) ?? fresh(lim.normal);
+      const why = requestBlocker(cfg, {
+        provider: agent.provider, labels: snap?.labels, tokens, lim,
+        inFlow: !!st.phase, compactedAt: st.compactedAt, now: Date.now(),
+      });
+      const log = (decision: string, extra: Record<string, unknown> = {}) =>
+        console.log("[auto-compact] " + JSON.stringify({ agent: agent.id.slice(0, 8), tokens, decision, ...extra }));
+      if (why) { log("request-refused", { why }); return { text: `Not queued: ${why}. Carry on with your work.`, isError: true }; }
+      st.requested = { reason: scrub(reason, 80), at: Date.now() };
+      states.set(agent.id, st); save();
+      log("request-queued", { reason: st.requested.reason });
+      return { text: "Queued. When this turn ends the plugin will ask you to save your working state, then compact and resume you. Finish the current step and end your turn now; do not start new work." };
+    },
+  });
+  server.before("agent.session_open", ({ request }) => {
+    if (request.purpose === "interactive") request.tools.push(requestTool);
+    return request;
+  });
+
   watch(); // a flow interrupted by a reload or restart is picked up once the first event supplies an API handle
 
   server.on("agent.turn_ended", async (event, context) => {
     const t0 = performance.now();
     const cfg = await readConfig();
-    if (!cfg.enabled || event.outcome.kind !== "completed") return;
-    if (!cfg.providers.includes(event.agent.provider)) return;
+    if (event.outcome.kind !== "completed") return;
+    if (!cfg.enabled || !cfg.providers.includes(event.agent.provider)) return; // cheap checks before the snapshot fetch
 
     paseo = context.paseo;
     watch();
@@ -143,16 +184,12 @@ export function registerCompactAssist(server: PluginServerContext) {
     await ref.refresh();
     const snap = ref.current() as Snap | null;
     if (!snap || snap.archivedAt) return;
-    if (snap.labels?.[cfg.optOutLabel] === "off") return;
-    if (cfg.onlyLabel) {
-      const [k, v] = cfg.onlyLabel.split("=");
-      if (snap.labels?.[k] !== v) return;
-    }
+    if (outOfScope(cfg, event.agent.provider, snap.labels)) return;
 
     const tokens = snap.lastUsage?.contextWindowUsedTokens ?? 0;
     const lim = limitsFor(cfg, event.agent.provider, snap.labels, snap.model);
     const level = levelFor(tokens, lim, cfg.forceAboveMax);
-    const st = states.get(id) ?? { askPending: false, askedAt: 0, compactedAt: 0, nextAskAt: lim.normal };
+    const st = states.get(id) ?? fresh(lim.normal);
     states.set(id, st);
 
     const log = (decision: string, extra: Record<string, unknown> = {}) =>
@@ -163,7 +200,7 @@ export function registerCompactAssist(server: PluginServerContext) {
     const idle = () => !snap.activeTurn && snap.status !== "running";
 
     // Cheap path: below half the agent-initiated floor and nothing in flight, the transcript is never read.
-    if (!st.phase && !st.askPending && tokens < Math.min(cfg.agentInitiatedMinTokens, lim.normal)) {
+    if (!st.phase && !st.askPending && !st.requested && tokens < agentFloor(cfg, lim)) {
       if (tokens < lim.normal / 2 && st.nextAskAt !== lim.normal) st.nextAskAt = lim.normal;
       if (cfg.logLevel === "debug") log("fast-skip", { ms: Math.round(performance.now() - t0) });
       return;
@@ -176,7 +213,8 @@ export function registerCompactAssist(server: PluginServerContext) {
 
     // A finished agent (last status line done/failed/resolved) is left alone, forced or not: waking it only rebuilds the cache.
     // Nothing is stored: when it gets another prompt and its next turn ends unfinished, this same check passes and the normal flow runs.
-    if (!st.phase && !st.askPending && isFinished(text)) { if (cfg.logLevel === "debug") log("skip-finished", { level }); return; }
+    // An explicit request_compaction is honoured even then: the agent asked for it in that same turn.
+    if (!st.phase && !st.askPending && !st.requested && isFinished(text)) { if (cfg.logLevel === "debug") log("skip-finished", { level }); return; }
 
     // Phase: compaction in flight. The watcher also polls, so this is only a faster path.
     if (st.phase === "compacting") { await tryResume(id); return; }
@@ -224,7 +262,7 @@ export function registerCompactAssist(server: PluginServerContext) {
 
     // 0. Above the max limit the agent cannot opt out: one mandatory save turn, then compact (even if the agent does not confirm).
     if (level === "force") {
-      st.askPending = false;
+      st.askPending = false; st.requested = undefined;
       if (Date.now() - st.compactedAt < cfg.compactCooldownMinutes * 60_000) { log("compact-cooldown", { who: "force" }); return; }
       if (!idle()) { log("busy-skip", { who: "force" }); return; }
       if (cfg.dryRun) {
@@ -241,7 +279,26 @@ export function registerCompactAssist(server: PluginServerContext) {
       return;
     }
 
-    // 1. A [compact-check] line: our ask's reply, or the agent's own initiative.
+    // 1. The agent called request_compaction this turn (or an earlier one that ended busy): same rails as an approved
+    // agent-initiated check. Busy keeps the request for the next turn end; any other refusal drops it.
+    if (st.requested) {
+      const req = st.requested;
+      const why = requestBlocker(cfg, {
+        provider: event.agent.provider, labels: snap.labels, tokens, lim, inFlow: false, compactedAt: st.compactedAt, now: Date.now(),
+      });
+      if (!why && !idle()) { log("busy-skip", { who: "agent-tool" }); return; }
+      st.requested = undefined; st.askPending = false;
+      if (why) { save(); log("request-dropped", { reason: req.reason, why }); return; }
+      if (cfg.dryRun) { save(); log("dry-run-approved", { who: "agent-tool", reason: req.reason }); return; }
+      await snapshotPreflow();
+      st.phase = "saving"; save();
+      log("approved", { who: "agent-tool", reason: req.reason });
+      await row("saving", `Agent requested compaction (${req.reason}). Saving state first.`);
+      await ref.send(fill(cfg.savePrompt ?? SAVE_DEFAULT, { k: String(Math.round(tokens / 1000)), tokens: String(tokens) }));
+      return;
+    }
+
+    // 2. A [compact-check] line: our ask's reply, or the agent's own initiative.
     const parsed = parseCheck(text);
     if (parsed.kind !== "none") {
       const own = st.askPending;
@@ -253,7 +310,7 @@ export function registerCompactAssist(server: PluginServerContext) {
       }
       const c = parsed.check;
       const who = own ? "plugin-asked" : "agent-initiated";
-      if (!own && tokens < Math.min(cfg.agentInitiatedMinTokens, lim.normal)) { log("ignored-too-small", { who, ...c }); return; }
+      if (!own && tokens < agentFloor(cfg, lim)) { log("ignored-too-small", { who, ...c }); return; }
       if (Date.now() - st.compactedAt < cfg.compactCooldownMinutes * 60_000) { log("compact-cooldown", { who, ...c }); return; }
       const ok = c.ready && c.risk <= cfg.maxRisk && c.confidence >= cfg.minConfidence;
       if (!ok) {
@@ -271,7 +328,7 @@ export function registerCompactAssist(server: PluginServerContext) {
       return;
     }
 
-    // 2. No check line. If we had asked, the agent ignored the format: back off.
+    // 3. No check line. If we had asked, the agent ignored the format: back off.
     if (st.askPending) {
       st.askPending = false;
       st.nextAskAt = tokens + cfg.retryAfterTokens;
@@ -279,7 +336,7 @@ export function registerCompactAssist(server: PluginServerContext) {
       return;
     }
 
-    // 3. Plugin-initiated ask at the threshold.
+    // 4. Plugin-initiated ask at the threshold.
     if (tokens < st.nextAskAt || tokens < lim.normal) return;
     if (Date.now() - st.askedAt < cfg.askCooldownMinutes * 60_000) return;
     if (Date.now() - st.compactedAt < cfg.compactCooldownMinutes * 60_000) return;

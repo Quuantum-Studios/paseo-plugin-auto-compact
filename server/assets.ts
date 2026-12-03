@@ -141,6 +141,7 @@ One line, anywhere in your reply (it need not be last; a status line may follow)
 - The plugin compacts only when \`ready=yes\`, risk <= 30 and confidence >= 70 (defaults). Otherwise it re-asks later. \`ready=no\` is always fine.
 - Plugin ask: when context is large the plugin asks you; answer with exactly one such line.
 - Your own initiative: at a natural stopping point, run \`my-context\`; if it says \`compact\`, end your turn with the line. The plugin honours it from 75k tokens up.
+- Or call the \`request_compaction\` tool (reason: a few words) at that point instead of writing the line: same flow, same 75k floor, and its reply says if the request was refused.
 - If the plugin then says "Compaction approved", do steps 1-3 below and reply with the exact line \`ready to compact\`. The plugin then sends \`/compact\` and afterwards "resume from your saved notes": reread your notes and continue.
 - Opt out: an agent labelled \`autocompact=off\` is never touched. Do not emit the line while a user is actively mid-conversation with you about live work.
 

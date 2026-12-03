@@ -28,6 +28,16 @@ One line anywhere in the reply; the last one wins:
 
 `ctx` is the agent's rough guess and is informational; the plugin uses its own measurement. A malformed line is logged and treated as "no".
 
+## Agent-requested compaction: the `request_compaction` tool
+
+Every interactive agent session Paseo opens gets a `request_compaction` tool (input: `reason`, a few words). Its description tells the agent what it does, so any agent, Claude or another provider, can use it without the pre-compact-save skill or the `[compact-check]` grammar. An agent calls it at a point it judges suitable, for example after finishing a sub-task; the plugin then runs the normal flow at that turn's end: save prompt, `ready to compact`, `/compact`, resume.
+
+- The tool only queues the request; nothing happens mid-turn. If the turn ends with the agent still busy, the request waits for the next completed turn end.
+- The tool refuses at once, with the reason in its reply, when the plugin is disabled or does not act on the agent (`providers`, `autocompact=off`, `onlyLabel`), when the context is below `agentInitiatedMinTokens` (or the agent's `normalThreshold`, if lower), during `compactCooldownMinutes`, or while a save or compaction is already under way. The same checks run again at turn end.
+- `dryRun`, `autoCompact: false` and `savePrompt` apply as for any other flow. Above `maxThreshold` the forced flow takes over and the request is dropped.
+- A request is honoured even when the agent's reply ends with a `done:` status line (the finished-agent skip does not apply).
+- Paseo attaches plugin tools when a session opens: agents already running get the tool after their next resume or refresh.
+
 ## Defaults and local data
 
 - **Thresholds:** compaction is *advised* at 150,000 tokens (`normalThreshold`): the agent is asked and may decline. At 250,000 (`maxThreshold`) a save turn is *forced*: the agent must save its state and the plugin then compacts it, even if the agent did not confirm. Change both in the settings screen; turn forcing off with `forceAboveMax`.
@@ -47,7 +57,7 @@ Settings use Paseo's native plugin settings, stored per host in `~/.paseo/plugin
 | `forceAboveMax` | `true` | `false`: `maxThreshold` is not enforced |
 | `providerLimits` | `{}` | Per provider override, e.g. `{"codex": {"normal": "100k", "max": "200k"}}` |
 | `modelLimits` | `{}` | Per model override. The key is matched as a case-insensitive substring of the agent's model id (longest key wins), e.g. `{"sonnet": {"normal": "220k", "max": "280k"}}` |
-| `agentInitiatedMinTokens` | `75000` | An agent's own `[compact-check]` is honoured from here |
+| `agentInitiatedMinTokens` | `75000` | An agent's own `[compact-check]` or `request_compaction` call is honoured from here |
 | `maxRisk` / `minConfidence` | `30` / `70` | Decision rule between the two limits |
 | `askCooldownMinutes` | `30` | Min gap between plugin asks per agent |
 | `compactCooldownMinutes` | `30` | At most one compaction per agent per this long (also holds back forcing) |
@@ -90,6 +100,9 @@ Settings save automatically: switches at once, text fields 500 ms after the last
 Every field is pre-filled with its current value; the three prompt fields show the built-in text until you change it (saving text equal to the built-in keeps it unset, so future built-in updates still apply).
 
 ## Changelog
+
+### Unreleased
+- New: `request_compaction` agent tool. Any agent Paseo runs can start the save, compact and resume flow itself at a point it judges suitable; same rails as an agent's own `[compact-check]` (`agentInitiatedMinTokens` floor, cooldown, never mid-turn).
 
 ### 1.7.0
 - New: finished agents (last status line done/failed/resolved, or `idle`) are no longer asked, saved or compacted; the flow runs after their next unfinished turn. Waking them only rebuilt the prompt cache (about 130k weighted tokens each).

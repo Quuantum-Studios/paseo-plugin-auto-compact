@@ -163,6 +163,36 @@ export function levelFor(tokens: number, lim: Limits, forceAboveMax: boolean): L
   return tokens >= lim.normal ? "advise" : "below";
 }
 
+// Why the plugin leaves this agent alone, or null when it is in scope (master switch, providers, labels).
+export function outOfScope(cfg: Config, provider: string, labels?: Record<string, string>): string | null {
+  if (!cfg.enabled) return "auto-compact is disabled";
+  if (!cfg.providers.includes(provider)) return `provider ${provider} is not in auto-compact's providers`;
+  if (labels?.[cfg.optOutLabel] === "off") return `agent is labelled ${cfg.optOutLabel}=off`;
+  if (cfg.onlyLabel) {
+    const [k, v] = cfg.onlyLabel.split("=");
+    if (labels?.[k] !== v) return `agent lacks the label ${cfg.onlyLabel}`;
+  }
+  return null;
+}
+
+// The smallest context an agent may compact on its own initiative ([compact-check] line or request_compaction tool).
+export const agentFloor = (cfg: Config, lim: Limits) => Math.min(cfg.agentInitiatedMinTokens, lim.normal);
+
+// Why an agent's own compaction request cannot start the flow now, or null when it can.
+export function requestBlocker(cfg: Config, a: {
+  provider: string; labels?: Record<string, string>; tokens: number; lim: Limits;
+  inFlow: boolean; compactedAt: number; now: number;
+}): string | null {
+  const scope = outOfScope(cfg, a.provider, a.labels);
+  if (scope) return scope;
+  if (a.inFlow) return "a compaction flow is already under way";
+  const floor = agentFloor(cfg, a.lim);
+  if (a.tokens < floor) return `context is ${Math.round(a.tokens / 1000)}k tokens, below the ${Math.round(floor / 1000)}k minimum`;
+  const wait = a.compactedAt + cfg.compactCooldownMinutes * 60_000 - a.now;
+  if (wait > 0) return `compacted recently; the cooldown ends in ${Math.ceil(wait / 60_000)} min`;
+  return null;
+}
+
 const D = DEFAULTS;
 const tokens = (d: number) => z.number().int().min(0).max(10_000_000).default(d);
 // The native settings document. Runtime always goes through normalizeConfig too (clamps, legacy keys, warnings).
