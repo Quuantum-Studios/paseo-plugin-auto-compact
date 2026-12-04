@@ -14,6 +14,7 @@ export interface AgentState {
   nextAskAt: number; // tokens: do not ask again below this
   forced?: boolean; // flow started because tokens passed maxThreshold: compact even if the agent does not confirm the save
   preflow?: Preflow; // what the agent was doing before the flow started; sent back in the resume prompt
+  requested?: { reason: string; at: number }; // the agent called request_compaction; acted on at its next completed turn end
 }
 
 // Flow state survives plugin reloads and daemon restarts: a lost "compacting" phase means the agent is never resumed.
@@ -30,7 +31,7 @@ export function loadStates(): Map<string, AgentState> {
 
 export function saveStates(states: Map<string, AgentState>): void {
   const live: Record<string, AgentState> = {};
-  for (const [id, st] of states) if (st.phase || st.preflow || st.compactedAt || st.askedAt) live[id] = st;
+  for (const [id, st] of states) if (st.phase || st.preflow || st.requested || st.compactedAt || st.askedAt) live[id] = st;
   mkdirSync(dirname(STATE_PATH), { recursive: true });
   const tmp = STATE_PATH + ".tmp";
   writeFileSync(tmp, JSON.stringify(live), { mode: 0o600 });
