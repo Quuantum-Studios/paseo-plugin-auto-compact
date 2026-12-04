@@ -131,16 +131,17 @@ export function registerCompactAssist(server: PluginServerContext) {
     }
   }
 
-  // Any agent can start the flow itself at a moment it judges suitable. The tool only queues the request;
-  // the turn-end handler runs it through the same save -> /compact -> resume flow and safety checks.
+  // Any agent can compact itself at a moment it judges suitable. The tool only queues the request; at turn end the
+  // handler re-checks the rails and sends /compact straight away (no save prompt), then resumes as usual.
   const requestTool = defineAgentTool({
     name: "request_compaction",
     title: "Request context compaction",
     description:
       "Ask Paseo's auto-compact plugin to compact your context when this turn ends. Use it at a natural stopping point " +
       "(a sub-task finished, nothing half-edited) when your context is large and the details so far are no longer needed. " +
-      "After your turn ends the plugin asks you to save your working state to files and reply 'ready to compact', then compacts " +
-      "and sends a prompt to resume. Below a minimum context size, during a cooldown, or while a compaction is already under way " +
+      "When your turn ends the plugin sends /compact directly; nothing prompts you to save first, so BEFORE calling this " +
+      "write down anything you must keep (working state and next steps to your notes/TODO files, durable learnings to memory). " +
+      "After compaction a prompt to resume may follow. Below a minimum context size, during a cooldown, or while a compaction is already under way " +
       "the request is refused and the reply says why. After calling it, finish the current step and end your turn.",
     input: z.object({ reason: z.string().max(200).describe("Why now is a good point, e.g. 'sub-task done, notes saved'") }),
     execute: async ({ reason }, { agent, paseo: api }) => {
@@ -161,7 +162,7 @@ export function registerCompactAssist(server: PluginServerContext) {
       st.requested = { reason: scrub(reason, 80), at: Date.now() };
       states.set(agent.id, st); save();
       log("request-queued", { reason: st.requested.reason });
-      return { text: "Queued. When this turn ends the plugin will ask you to save your working state, then compact and resume you. Finish the current step and end your turn now; do not start new work." };
+      return { text: "Queued. When this turn ends the plugin sends /compact; you will not be asked to save first. If anything you need is not yet in your notes or memory, write it now, then end your turn; do not start new work." };
     },
   });
   server.before("agent.session_open", ({ request }) => {
@@ -188,7 +189,7 @@ export function registerCompactAssist(server: PluginServerContext) {
 
     const tokens = snap.lastUsage?.contextWindowUsedTokens ?? 0;
     const lim = limitsFor(cfg, event.agent.provider, snap.labels, snap.model);
-    const level = levelFor(tokens, lim, cfg.forceAboveMax);
+    const level = levelFor(tokens, lim, cfg.forceAboveMax, cfg.pluginInitiated);
     const st = states.get(id) ?? fresh(lim.normal);
     states.set(id, st);
 
@@ -230,21 +231,26 @@ export function registerCompactAssist(server: PluginServerContext) {
         return;
       }
       if (!idle()) { log("busy-skip"); return; }
+      await compactNow("State saved.");
+      return;
+    }
+
+    // Send /compact now (or, with autoCompact off, leave a row for the user). Callers have checked idle, cooldown and dryRun.
+    async function compactNow(note: string, extra: Record<string, unknown> = {}) {
       if (!cfg.autoCompact || cfg.dryRun) {
         st.phase = undefined; st.preflow = undefined; st.forced = false; save();
-        log(cfg.dryRun ? "dry-run-compact" : "ready-manual");
-        await row("ready", "State saved. Type /compact in the composer.");
+        log(cfg.dryRun ? "dry-run-compact" : "ready-manual", extra);
+        await row("ready", `${note} Type /compact in the composer.`);
         return;
       }
       st.phase = "compacting"; st.compactedAt = Date.now(); st.forced = false;
       st.compactTokens = tokens; st.compactAttempts = 1;
       save();
-      log("compact", { cmd: "/compact" });
-      await row("ready", "State saved. Sending /compact now.");
+      log("compact", { cmd: "/compact", ...extra });
+      await row("ready", `${note} Sending /compact now.`);
       // Plugin sends reach the agent as plain user messages, so Claude runs the built-in command.
       await ref.send("/compact");
       watch();
-      return;
     }
 
     // What the agent was doing before the flow starts; the task prompt may be far back, so widen the window once if needed.
@@ -279,8 +285,8 @@ export function registerCompactAssist(server: PluginServerContext) {
       return;
     }
 
-    // 1. The agent called request_compaction this turn (or an earlier one that ended busy): same rails as an approved
-    // agent-initiated check. Busy keeps the request for the next turn end; any other refusal drops it.
+    // 1. The agent called request_compaction this turn (or an earlier one that ended busy): same rails as an agent-initiated
+    // check, then /compact directly (the agent saved before asking). Busy keeps the request; any other refusal drops it.
     if (st.requested) {
       const req = st.requested;
       const why = requestBlocker(cfg, {
@@ -291,14 +297,11 @@ export function registerCompactAssist(server: PluginServerContext) {
       if (why) { save(); log("request-dropped", { reason: req.reason, why }); return; }
       if (cfg.dryRun) { save(); log("dry-run-approved", { who: "agent-tool", reason: req.reason }); return; }
       await snapshotPreflow();
-      st.phase = "saving"; save();
-      log("approved", { who: "agent-tool", reason: req.reason });
-      await row("saving", `Agent requested compaction (${req.reason}). Saving state first.`);
-      await ref.send(fill(cfg.savePrompt ?? SAVE_DEFAULT, { k: String(Math.round(tokens / 1000)), tokens: String(tokens) }));
+      await compactNow(`Agent requested compaction (${req.reason}).`, { who: "agent-tool", reason: req.reason });
       return;
     }
 
-    // 2. A [compact-check] line: our ask's reply, or the agent's own initiative.
+    // 2. A [compact-check] line: our ask's reply (save turn, then /compact), or the agent's own initiative (/compact directly).
     const parsed = parseCheck(text);
     if (parsed.kind !== "none") {
       const own = st.askPending;
@@ -320,7 +323,11 @@ export function registerCompactAssist(server: PluginServerContext) {
       }
       if (!idle()) { log("busy-skip", { who }); return; }
       if (cfg.dryRun) { st.nextAskAt = tokens + cfg.retryAfterTokens; log("dry-run-approved", { who, ...c }); return; }
-      if (!own) await snapshotPreflow(); // plugin asks captured it before asking
+      if (!own) {
+        await snapshotPreflow();
+        await compactNow(`Agent asked to compact (risk ${c.risk}, confidence ${c.confidence}).`, { who, ...c });
+        return;
+      }
       st.phase = "saving"; save();
       log("approved", { who, ...c });
       await row("saving", `Agent ready (risk ${c.risk}, confidence ${c.confidence}). Saving state first.`);
@@ -336,8 +343,8 @@ export function registerCompactAssist(server: PluginServerContext) {
       return;
     }
 
-    // 4. Plugin-initiated ask at the threshold.
-    if (tokens < st.nextAskAt || tokens < lim.normal) return;
+    // 4. Plugin-initiated ask at the threshold (level is "below" whenever pluginInitiated is off).
+    if (level === "below" || tokens < st.nextAskAt) return;
     if (Date.now() - st.askedAt < cfg.askCooldownMinutes * 60_000) return;
     if (Date.now() - st.compactedAt < cfg.compactCooldownMinutes * 60_000) return;
     if (!idle()) { log("busy-skip", { who: "plugin" }); return; }
