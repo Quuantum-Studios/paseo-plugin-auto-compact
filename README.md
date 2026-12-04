@@ -101,7 +101,7 @@ Every field is pre-filled with its current value; the three prompt fields show t
 
 ## Changelog
 
-### Unreleased
+### 1.8.0
 - New: `request_compaction` agent tool. Any agent Paseo runs can start the save, compact and resume flow itself at a point it judges suitable; same rails as an agent's own `[compact-check]` (`agentInitiatedMinTokens` floor, cooldown, never mid-turn).
 
 ### 1.7.0
