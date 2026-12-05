@@ -106,7 +106,7 @@ Every field is pre-filled with its current value; the three prompt fields show t
 
 ## Changelog
 
-### Unreleased
+### 1.9.0
 - New: `pluginInitiated` setting (**Plugin-initiated compaction** in the settings screen, on by default). Off: no threshold asks, no save prompts and no forcing above `maxThreshold`; agents compact only when they ask.
 - Changed: an agent's own request (`request_compaction`, or a `[compact-check]` line the plugin did not ask for) now sends `/compact` directly at turn end, without the save prompt. The tool description and the `pre-compact-save` skill tell agents to save notes and memory before asking. Rails unchanged: never mid-turn, `agentInitiatedMinTokens`, `compactCooldownMinutes`, cancelled-`/compact` retry, opt-out label, providers; resume prompt only when `resume` is on.
 
