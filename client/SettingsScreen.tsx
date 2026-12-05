@@ -6,10 +6,11 @@ import { ASK_DEFAULT, RESUME_DEFAULT, SAVE_DEFAULT, autoCompactSettings, normali
 
 type Ready = Extract<SettingsState<typeof autoCompactSettings.schema>, { status: "ready" }>;
 type Values = Ready["values"];
-type Switch = "enabled" | "forceAboveMax" | "autoCompact" | "resume" | "installSkill" | "dryRun";
+type Switch = "enabled" | "pluginInitiated" | "forceAboveMax" | "autoCompact" | "resume" | "installSkill" | "dryRun";
 
 const SWITCHES: { key: Switch; label: string; hint: string }[] = [
   { key: "enabled", label: "Enabled", hint: "Master switch. Off = the plugin does nothing." },
+  { key: "pluginInitiated", label: "Plugin-initiated compaction", hint: "Off = the plugin never asks or forces at the thresholds; agents compact only when they ask (request_compaction or [compact-check])." },
   { key: "forceAboveMax", label: "Force above maximum", hint: "Above the maximum, run save then compact even if the agent declines." },
   { key: "autoCompact", label: "Send /compact automatically", hint: "Off = stop after the save step and leave a timeline row." },
   { key: "resume", label: "Resume after compaction", hint: "Send the resume prompt once compaction is done." },
@@ -124,8 +125,8 @@ function Form({ settings, theme }: { settings: Ready; theme: PluginSurfaceProps[
       if ("error" in r) { setError(r.error); setStatus("error"); return; }
       setError(null);
       // Only text-field values come from the draft; switches always keep their newest saved value.
-      const { enabled, forceAboveMax, autoCompact, resume, installSkill, dryRun, logLevel } = s.values;
-      void saveNow({ ...r.values, enabled, forceAboveMax, autoCompact, resume, installSkill, dryRun, logLevel });
+      const { enabled, pluginInitiated, forceAboveMax, autoCompact, resume, installSkill, dryRun, logLevel } = s.values;
+      void saveNow({ ...r.values, enabled, pluginInitiated, forceAboveMax, autoCompact, resume, installSkill, dryRun, logLevel });
       edited.current = false;
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);

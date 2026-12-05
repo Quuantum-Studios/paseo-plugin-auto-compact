@@ -11,6 +11,7 @@ export interface Config {
   normalThreshold: number; // tokens. Legacy key: thresholdTokens
   maxThreshold: number; // tokens. Above it: forced save, then compact
   forceAboveMax: boolean; // false = max is only logged, agents may always decline
+  pluginInitiated: boolean; // false = the plugin never asks or forces on its own; only agent requests compact
   providerLimits: Record<string, Partial<Limits>>; // per provider overrides, e.g. { "codex": { "normal": 100000 } }
   modelLimits: Record<string, Partial<Limits>>; // per model overrides, key = case-insensitive substring of the model id, e.g. { "sonnet": { "normal": 220000, "max": 280000 } }
   agentInitiatedMinTokens: number; // an agent's own [compact-check] is honoured at or above this
@@ -37,6 +38,7 @@ export const DEFAULTS: Config = {
   normalThreshold: 150_000,
   maxThreshold: 250_000,
   forceAboveMax: true,
+  pluginInitiated: true,
   providerLimits: {},
   modelLimits: {},
   agentInitiatedMinTokens: 75_000,
@@ -93,7 +95,7 @@ export function normalizeConfig(raw: unknown): { cfg: Config; warnings: string[]
     if (typeof src[key] !== "string" || !(src[key] as string).trim()) warnings.push(`${key}: must be a non-empty string or null`);
     else (cfg[key] as string | null) = src[key] as string;
   };
-  bool("enabled"); bool("forceAboveMax"); bool("autoCompact"); bool("resume"); bool("dryRun"); bool("installSkill");
+  bool("enabled"); bool("forceAboveMax"); bool("pluginInitiated"); bool("autoCompact"); bool("resume"); bool("dryRun"); bool("installSkill");
   num("normalThreshold", 1_000, 10_000_000, true);
   num("maxThreshold", 1_000, 10_000_000, true);
   num("agentInitiatedMinTokens", 0, 10_000_000, true);
@@ -158,7 +160,9 @@ export function limitsFor(cfg: Config, provider: string, labels?: Record<string,
 
 
 export type Level = "below" | "advise" | "force";
-export function levelFor(tokens: number, lim: Limits, forceAboveMax: boolean): Level {
+// pluginInitiated=false: the plugin never acts on token counts alone, so every count is "below".
+export function levelFor(tokens: number, lim: Limits, forceAboveMax: boolean, pluginInitiated = true): Level {
+  if (!pluginInitiated) return "below";
   if (forceAboveMax && tokens >= lim.max) return "force";
   return tokens >= lim.normal ? "advise" : "below";
 }
@@ -205,6 +209,7 @@ export const autoCompactSettings = defineSettings({
     normalThreshold: tokens(D.normalThreshold),
     maxThreshold: tokens(D.maxThreshold),
     forceAboveMax: z.boolean().default(D.forceAboveMax),
+    pluginInitiated: z.boolean().default(D.pluginInitiated),
     providerLimits: z.record(z.string(), z.object({ normal: z.number().optional(), max: z.number().optional() })).default({}),
     modelLimits: z.record(z.string(), z.object({ normal: z.number().optional(), max: z.number().optional() })).default({}),
     agentInitiatedMinTokens: tokens(D.agentInitiatedMinTokens),
